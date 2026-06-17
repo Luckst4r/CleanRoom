@@ -36,15 +36,16 @@ static char resumeTime[12] = "";     // when quiet hours end, e.g. "6:00 AM"
 static unsigned long lastPollMs = 0; // when we last hit /status
 static unsigned long lastTickMs = 0; // when we last ticked the countdown
 
-void connectWifi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.print("WiFi connecting");
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(400);
-    Serial.print(".");
+// Bounded WiFi connect — never blocks forever. (An infinite reconnect loop here
+// was freezing the whole display whenever WiFi dropped.) Returns true if connected.
+bool ensureWifi(unsigned long budgetMs) {
+  if (WiFi.status() == WL_CONNECTED) return true;
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);  // nudge a reconnect
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < budgetMs) {
+    delay(200);
   }
-  Serial.printf("\nWiFi connected: %s\n", WiFi.localIP().toString().c_str());
+  return WiFi.status() == WL_CONNECTED;
 }
 
 void drawCentered(const String &text, int y, uint8_t font, uint8_t datum = MC_DATUM) {
@@ -159,8 +160,14 @@ String signatureOf(bool allClean, JsonArray rooms) {
 }
 
 void poll() {
-  if (WiFi.status() != WL_CONNECTED) {
-    connectWifi();
+  if (!ensureWifi(8000)) {  // give up after 8s; the loop keeps running and retries
+    checking = false;
+    secsToNext = -1;
+    if (lastRender != "err:wifi") {
+      renderError("WiFi...");
+      lastRender = "err:wifi";
+    }
+    return;
   }
 
   HTTPClient http;
@@ -181,11 +188,25 @@ void poll() {
     return;
   }
 
-  String payload = http.getString();
-  http.end();
+  // Parse straight from the stream, keeping ONLY the fields the screen uses, so the
+  // large per-room `checks` arrays never have to fit in RAM (avoids heap exhaustion
+  // as rooms are added).
+  JsonDocument filter;
+  filter["all_clean"] = true;
+  filter["checking"] = true;
+  filter["checking_room"] = true;
+  filter["next_room"] = true;
+  filter["next_check_in"] = true;
+  filter["quiet"] = true;
+  filter["resume_time"] = true;
+  filter["rooms"][0]["name"] = true;
+  filter["rooms"][0]["tidy"] = true;
+  filter["rooms"][0]["items"] = true;
 
   JsonDocument doc;
-  DeserializationError err = deserializeJson(doc, payload);
+  DeserializationError err =
+      deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
+  http.end();
   if (err) {
     checking = false;
     secsToNext = -1;
@@ -195,6 +216,8 @@ void poll() {
     }
     return;
   }
+
+  Serial.printf("[poll] heap=%u\n", ESP.getFreeHeap());  // watch for leaks over time
 
   bool allClean = doc["all_clean"] | false;
   JsonArray rooms = doc["rooms"].as<JsonArray>();
@@ -230,7 +253,10 @@ void setup() {
   drawCentered("CleanRoom", tft.height() / 2 - 14, 4);
   drawCentered("starting...", tft.height() / 2 + 12, 2);
 
-  connectWifi();
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);          // disable modem power-save — it was dropping the link
+  WiFi.setAutoReconnect(true);   // recover dropped connections in the background
+  ensureWifi(15000);
 }
 
 void loop() {
