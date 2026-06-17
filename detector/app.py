@@ -94,7 +94,12 @@ def main():
     srv = cfg["server"]
     app = create_app(monitor)
     print(f"Serving status on http://{srv['host']}:{srv['port']}/status", flush=True)
-    app.run(host=srv["host"], port=srv["port"], threaded=True)
+    # waitress is a small production WSGI server — it accepts connections reliably
+    # under continuous polling, unlike Flask's dev server (which reset the ESP32's
+    # connections, causing errno-113 aborts and "No data" blips on the screen).
+    from waitress import serve
+
+    serve(app, host=srv["host"], port=srv["port"], threads=6)
 
 
 if __name__ == "__main__":

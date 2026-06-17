@@ -35,6 +35,7 @@ static char nextRoom[28] = "";       // room up next
 static char resumeTime[12] = "";     // when quiet hours end, e.g. "6:00 AM"
 static unsigned long lastPollMs = 0; // when we last hit /status
 static unsigned long lastTickMs = 0; // when we last ticked the countdown
+static int failCount = 0;            // consecutive failed polls (ride through brief blips)
 
 // Bounded WiFi connect — never blocks forever. (An infinite reconnect loop here
 // was freezing the whole display whenever WiFi dropped.) Returns true if connected.
@@ -141,6 +142,18 @@ void renderError(const String &msg) {
   drawCentered(msg, tft.height() / 2 + 14, 2);
 }
 
+// A poll failed. Keep showing the last good screen through brief blips; only switch
+// to the error screen after several failures in a row (transient socket aborts and
+// the occasional dropped packet are normal and shouldn't disturb the display).
+void noteFailure(const char *tag, const String &msg) {
+  checking = false;
+  secsToNext = -1;
+  if (++failCount >= 3 && lastRender != tag) {
+    renderError(msg);
+    lastRender = tag;
+  }
+}
+
 // Build a short signature of the current state so we only repaint the face when
 // the verdict OR the specific untidy items change.
 String signatureOf(bool allClean, JsonArray rooms) {
@@ -161,12 +174,7 @@ String signatureOf(bool allClean, JsonArray rooms) {
 
 void poll() {
   if (!ensureWifi(8000)) {  // give up after 8s; the loop keeps running and retries
-    checking = false;
-    secsToNext = -1;
-    if (lastRender != "err:wifi") {
-      renderError("WiFi...");
-      lastRender = "err:wifi";
-    }
+    noteFailure("err:wifi", "Connecting...");
     return;
   }
 
@@ -177,14 +185,8 @@ void poll() {
   int code = http.GET();
 
   if (code != 200) {
-    String msg = "HTTP " + String(code);
-    checking = false;
-    secsToNext = -1;
-    if (lastRender != "err:" + msg) {
-      renderError(msg);
-      lastRender = "err:" + msg;
-    }
     http.end();
+    noteFailure("err:net", "No data");
     return;
   }
 
@@ -208,15 +210,11 @@ void poll() {
       deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
   http.end();
   if (err) {
-    checking = false;
-    secsToNext = -1;
-    if (lastRender != "err:json") {
-      renderError("bad JSON");
-      lastRender = "err:json";
-    }
+    noteFailure("err:json", "Bad data");
     return;
   }
 
+  failCount = 0;  // a good poll — reset the transient-failure counter
   Serial.printf("[poll] heap=%u\n", ESP.getFreeHeap());  // watch for leaks over time
 
   bool allClean = doc["all_clean"] | false;
