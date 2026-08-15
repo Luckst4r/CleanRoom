@@ -16,3 +16,6 @@ venv/
 detector/samples/
 detector/last_frame.jpg
 detector/reference_*.jpg
+
+# bm1720 build artifacts
+bm1720/build/
